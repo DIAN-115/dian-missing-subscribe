@@ -1,0 +1,315 @@
+import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger } from './lib/state.js'
+import { missingEpisodes, listSeries, isSeriesInLibrary } from './lib/emby.js'
+import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
+import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
+
+const MAX_CHECK = 40
+
+export async function run(ctx, input) {
+  const manual = Boolean(input && input.manual)
+  const config = normalizeConfig(await ctx.storage.get(KEYS.config))
+  if (!manual && !config.checkLedger) {
+    await ctx.task.log('订阅核对已关闭，跳过本轮')
+    return { skipped: 'audit_off' }
+  }
+
+  const storedSubs = await ctx.storage.get(KEYS.subs)
+  const subs = Array.isArray(storedSubs) ? storedSubs : []
+  if (!subs.length) {
+    const imported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
+    if (!imported.length) return { checked: 0, dropped: 0, updated: 0 }
+    subs.push(...imported)
+    await ctx.storage.set(KEYS.subs, subs)
+    await ctx.task.log(`已接管旧账本 ${imported.length} 条订阅`)
+  }
+
+  const storedHistory = await ctx.storage.get(KEYS.history)
+  let history = Array.isArray(storedHistory) ? storedHistory : []
+  // 记录定时清理：超过保留天数或超出条数上限的旧记录，每轮核对时顺手删掉。
+  const pruned = pruneHistory(history, config)
+  if (pruned.removed > 0) {
+    history = pruned.list
+    await ctx.storage.set(KEYS.history, history)
+    try {
+      await ctx.storage.set(KEYS.lastPrune, { at: isoNow(), removed: pruned.removed, kept: history.length, days: config.historyDays, max: config.historyMax })
+    } catch (error) { await ctx.task.log(`记录清理时间写入失败：${error.message}`) }
+    await ctx.task.log(`记录清理：删除 ${pruned.removed} 条，保留 ${history.length} 条（${config.historyDays} 天内，最多 ${config.historyMax} 条）`)
+  }
+
+  let pool = []
+  try {
+    pool = await listPool(ctx, 'tv')
+  } catch (error) {
+    await ctx.task.log(`读取订阅池失败：${error.message}`)
+    return { error: 'pool_unavailable' }
+  }
+  if (!pool.length) {
+    // 订阅池这次返回空，多半是接口抽风，不能据此判定订阅都没了。
+    await ctx.task.log('订阅池返回为空，本轮跳过核对')
+    return { skipped: 'pool_empty' }
+  }
+  const poolByKey = new Map(pool.map((item) => [poolKey(item), item]))
+
+  // 媒体库里删掉的剧，未播出清单也要跟着消失。
+  const storedAwaiting = await ctx.storage.get(KEYS.awaiting)
+  const awaitingList = Array.isArray(storedAwaiting) ? storedAwaiting : []
+  if (awaitingList.length) {
+    try {
+      const items = await listSeries(ctx, { libraryIds: [], proxyId: 0 }, 200)
+      if (items.length) {
+        const alive = awaitingList.filter((entry) => entry && hasSeriesNamed(items, entry.title))
+        if (alive.length !== awaitingList.length) {
+          await ctx.storage.set(KEYS.awaiting, alive)
+          await ctx.task.log(`未播出清单移除 ${awaitingList.length - alive.length} 条（剧已不在媒体库）`)
+        }
+        const storedNames = await ctx.storage.get(KEYS.libNames)
+        const nameList = Array.isArray(storedNames) ? storedNames : []
+        if (nameList.length) {
+          const liveNames = nameList.filter((name) => hasSeriesNamed(items, name))
+          if (liveNames.length !== nameList.length) {
+            await ctx.storage.set(KEYS.libNames, liveNames)
+            await ctx.task.log(`库内剧名清单移除 ${nameList.length - liveNames.length} 个（已不在媒体库）`)
+          }
+        }
+      }
+    } catch (error) {
+      await ctx.task.log(`清理未播出清单失败：${error.message}`)
+    }
+  }
+
+  const kept = []
+  const processed = new Set()
+  const stat = { checked: 0, dropped: 0, updated: 0, future: 0 }
+  const tmdbCache = await loadTmdbCache(ctx)
+  const touched = []
+
+  await ctx.task.update({ stage: '核对订阅', total: subs.length, done: 0 })
+
+  for (const sub of subs) {
+    if (stat.checked >= MAX_CHECK) continue
+    if (ctx.remaining() < 15000) continue
+    processed.add(sub.key)
+    stat.checked += 1
+    await ctx.task.update({ done: stat.checked, message: `${sub.title || ''} ${seasonLabel(sub.season)}` })
+
+    const item = poolByKey.get(sub.key)
+    if (!item) {
+      stat.dropped += 1
+      history = pushHistory(history, {
+        at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+        action: 'dropped', label: '已移除', rule: sub.rule, note: '宿主订阅池里已不存在',
+      })
+      touched.push(`${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
+      continue
+    }
+
+    let episodes = null
+    try {
+      episodes = await missingEpisodes(ctx, sub.tmdb_id, sub.season, item.total_episodes_known || 0, sub.proxy_id)
+    } catch (error) {
+      await ctx.task.log(`${sub.title} ${seasonLabel(sub.season)} 读取缺集失败：${error.message}`)
+      kept.push(sub)
+      continue
+    }
+    const covered = String((episodes && episodes.covered_episodes) || '')
+    const neededList = expandEpisodes(episodes && episodes.needed_episodes)
+    const needed = episodesText(neededList)
+    const total = Number((episodes && episodes.total_episodes) || item.total_episodes_known || 0)
+    const future = await isFutureSeason(ctx, tmdbCache, sub)
+
+    if (total > 0 && !needed && covered) {
+      // 这一季已经补齐了，订阅没意义，直接撤掉。
+      try {
+        await deleteIntent(ctx, item.id || sub.pool_id)
+        stat.dropped += 1
+        history = pushHistory(history, {
+          at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+          action: 'complete', label: '完结', rule: sub.rule, note: '本季已完结',
+        })
+        touched.push(`${sub.title} ${seasonLabel(sub.season)} 已完结，订阅撤掉（原因：本季已完结）`)
+        continue
+      } catch (error) {
+        await ctx.task.log(`撤掉订阅失败：${error.message}`)
+      }
+    }
+
+    if (!covered) {
+      // 一集都没对上：先确认这部剧还在库里，不在就直接撤订阅。
+      if (config.dropWhenDeleted && await seriesGone(ctx, sub)) {
+        try {
+          await deleteIntent(ctx, item.id || sub.pool_id)
+          stat.dropped += 1
+          history = pushHistory(history, {
+            at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+            action: 'dropped', label: '已移除', rule: sub.rule, note: '媒体库已删除这部剧',
+          })
+          touched.push(`${sub.title} ${seasonLabel(sub.season)} 已不在媒体库，订阅撤掉（原因：媒体库已删除这部剧）`)
+          continue
+        } catch (error) {
+          await ctx.task.log(`取消订阅失败：${error.message}`)
+        }
+      }
+    }
+
+    if (total === 0 && !covered) {
+      // 这一季在 Emby 里已经完全没有了：可能是剧被删。
+      if (config.dropWhenDeleted && await seriesGone(ctx, sub)) {
+        try {
+          await deleteIntent(ctx, item.id || sub.pool_id)
+          stat.dropped += 1
+          history = pushHistory(history, {
+            at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+            action: 'dropped', label: '已移除', rule: sub.rule, note: '剧集已不在媒体库',
+          })
+          touched.push(`${sub.title} ${seasonLabel(sub.season)} 剧集已删除，订阅已取消（原因：库里该季一集不剩）`)
+          continue
+        } catch (error) {
+          await ctx.task.log(`取消订阅失败：${error.message}`)
+        }
+      }
+    }
+
+    const poolCovered = canonEpisodes(item.covered_episodes, total)
+    const poolNeeded = canonEpisodes(item.needed_episodes, total)
+    if (canonEpisodes(covered, total) !== poolCovered || canonEpisodes(needed, total) !== poolNeeded) {
+      try {
+        await patchEpisodes(ctx, item.id, { covered_episodes: covered, needed_episodes: needed, total_episodes: total })
+        if (future) {
+          // 未开播的季照样核对、照样把集数写回池子，但不进通知、不进记录。
+          stat.future += 1
+        } else {
+          stat.updated += 1
+          const covCount = expandEpisodes(covered).length
+          const needCount = expandEpisodes(needed).length
+          const prevCount = expandEpisodes(sub.covered).length
+          const added = covCount - prevCount
+          let moveReason = `新入库 ${added} 集，现入库 ${covCount} 集、缺 ${needCount} 集`
+          if (added < 0) moveReason = `库里少了 ${-added} 集，现入库 ${covCount} 集、缺 ${needCount} 集`
+          else if (added === 0) moveReason = `集数校正，现入库 ${covCount} 集、缺 ${needCount} 集`
+          const moved = `${sub.title} ${seasonLabel(sub.season)}：已更新（原因：${moveReason}）`
+          touched.push(moved)
+          history = pushHistory(history, {
+            at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path || String(item.poster_path || ''),
+            action: 'updated', label: '已更新', rule: sub.rule,
+            note: `已入库 ${covCount} 集，缺 ${needCount} 集`,
+          })
+        }
+      } catch (error) {
+        await ctx.task.log(`更新集数失败：${error.message}`)
+      }
+    }
+
+    kept.push(Object.assign({}, sub, {
+      pool_id: item.id || sub.pool_id,
+      covered,
+      needed,
+      checked_at: isoNow(),
+      state: needed ? '进行中' : '已齐全',
+      poster_path: sub.poster_path || String(item.poster_path || ''),
+    }))
+  }
+
+  subs.forEach((sub) => { if (!processed.has(sub.key)) kept.push(sub) })
+  await ctx.storage.set(KEYS.subs, dedupeByKey(kept))
+  await ctx.storage.set(KEYS.history, history)
+  await saveTmdbCache(ctx, tmdbCache)
+
+  return stat
+}
+
+function buildAuditBody(stat, touched) {
+  const lines = []
+  lines.push('取消 ' + stat.dropped + ' 条 · 更新 ' + stat.updated + ' 条')
+  if (touched.length) {
+    lines.push('')
+    lines.push('**本轮变更**')
+    touched.forEach((item) => lines.push('- ' + item))
+  }
+  return lines.join('\n')
+}
+
+function pruneHistory(list, config) {
+  const source = Array.isArray(list) ? list : []
+  const days = Number(config && config.historyDays)
+  const max = Number(config && config.historyMax)
+  let kept = source
+  if (Number.isFinite(days) && days > 0) {
+    const cutoff = Date.now() - days * 86400000
+    kept = kept.filter((entry) => {
+      const at = Date.parse(String((entry && entry.at) || ''))
+      return !Number.isFinite(at) || at >= cutoff
+    })
+  }
+  if (Number.isFinite(max) && max > 0) kept = kept.slice(0, max)
+  return { list: kept, removed: source.length - kept.length }
+}
+
+function dedupeByKey(list) {
+  const map = new Map()
+  list.forEach((item) => { if (item && item.key) map.set(item.key, item) })
+  return Array.from(map.values())
+}
+
+function todayYmd() {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+// 这一季还没开播（或压根没有开播日期）就只核对，不打扰。
+async function isFutureSeason(ctx, cache, sub) {
+  try {
+    const data = await tvSeasonsCached(ctx, cache, sub.tmdb_id)
+    const seasons = (data && data.seasons) || []
+    const season = seasons.find((item) => Number(item.season_number) === Number(sub.season))
+    if (!season) return false
+    const air = String(season.air_date || '')
+    if (!air) return true
+    return air > todayYmd()
+  } catch (error) {
+    return false
+  }
+}
+
+function cleanName(value) {
+  return String(value || '').replace(/[\s·:：\-—_、,，。．.！!？?（）()【】\[\]]/g, '').toLowerCase()
+}
+
+// 媒体库里有没有同名（或高度同名）的剧。宿主列表不返回 provider_ids，只能按名字认。
+function hasSeriesNamed(items, title) {
+  const target = cleanName(title)
+  if (!target) return false
+  return (items || []).some((item) => {
+    const name = cleanName(item && item.name)
+    if (!name) return false
+    return name === target || name.indexOf(target) >= 0 || target.indexOf(name) >= 0
+  })
+}
+
+// 把 'all' / '1-145' / '1,3,5' 统一成同一种写法，方便判断有没有真变化。
+function canonEpisodes(value, total) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  const source = text === 'all' ? (total > 0 ? `1-${total}` : '') : text
+  if (!source) return ''
+  return episodesText(expandEpisodes(source))
+}
+
+async function seriesGone(ctx, sub) {
+  try {
+    const items = await listSeries(ctx, { libraryIds: [], proxyId: sub.proxy_id }, 200)
+    if (hasSeriesNamed(items, sub.title)) return false
+    const query = `type=Series&limit=20&q=${encodeURIComponent(String(sub.title || ''))}`
+    const page = await ctx.api.get(`/api/plugin-host/emby/items?${query}${sub.proxy_id ? `&proxy_id=${sub.proxy_id}` : ''}`)
+    const items2 = Array.isArray(page && page.items) ? page.items : []
+    return !hasSeriesNamed(items2, sub.title)
+  } catch (error) {
+    await ctx.task.log(`核对剧集是否存在失败：${error.message}`)
+    return false
+  }
+}
+
+export async function recover() {
+  return { action: 'resume' }
+}
+

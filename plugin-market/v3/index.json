@@ -1,0 +1,33 @@
+{
+  "schema_version": 3,
+  "repository": {
+    "id": "dian-115.dian115-plugins",
+    "name": "Deity 的 DIAN115 插件",
+    "homepage": "https://github.com/DIAN-115/dian-missing-subscribe"
+  },
+  "plugins": [
+    {
+      "id": "dian-missing-subscribe",
+      "name": "缺集自动订阅",
+      "version": "0.0.1",
+      "author": "D丶",
+      "description": "按规则扫描 Emby 缺集，核对 TMDB 季集后自动创建或合并聚合订阅；支持观察期、单轮上限、冷却重试、媒体库变化监听与定期核对，不推送通知。",
+      "homepage": "https://github.com/DIAN-115/dian-missing-subscribe",
+      "repository_url": "https://github.com/DIAN-115/dian-missing-subscribe",
+      "source_url": "https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-missing-subscribe-0.0.1.dian115p",
+      "sha256": "4e2980f27048496f50c3b23cbf5e6f4796e6d66d96e7a5c2b19da0570166c620",
+      "delivery": "protected-v4",
+      "changelog": "0.0.1：规则化缺集扫描、定期核对、媒体库变化监听；剧名绿色 #3ddc84 且整段可点进 TMDB，标题行评分药丸、海报与标签底边齐平，弹窗带过渡动画；不推送通知。",
+      "keywords": [
+        "emby",
+        "tmdb",
+        "订阅",
+        "缺集",
+        "剧集",
+        "规则",
+        "液态玻璃",
+        "媒体库"
+      ]
+    }
+  ]
+}

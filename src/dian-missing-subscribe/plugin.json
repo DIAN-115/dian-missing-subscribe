@@ -1,0 +1,79 @@
+{
+  "schema_version": 3,
+  "id": "dian-missing-subscribe",
+  "name": "缺集自动订阅",
+  "version": "0.0.1",
+  "author": "D丶",
+  "description": "按规则扫描 Emby 缺集，核对 TMDB 季集后自动创建或合并聚合订阅；支持观察期、单轮上限、冷却重试、媒体库变化监听与定期核对。",
+  "homepage": "https://github.com/DIAN-115/dian-missing-subscribe",
+  "repository_url": "https://github.com/DIAN-115/dian-missing-subscribe",
+  "icon": "ui/icon.svg",
+  "requires": {
+    "api": "3.13"
+  },
+  "ui": {
+    "entry": "ui/page.js"
+  },
+  "menu": {
+    "title": "缺集自动订阅",
+    "order": 30
+  },
+  "jobs": [
+    {
+      "id": "scan",
+      "entry": "jobs/scan.js",
+      "title": "扫描缺集",
+      "default_schedule": "5 * * * *",
+      "timeout_seconds": 1800,
+      "retry": {
+        "attempts": 2,
+        "delay_seconds": 60
+      },
+      "recover": "recover"
+    },
+    {
+      "id": "audit",
+      "entry": "jobs/audit.js",
+      "title": "核对订阅",
+      "interval_seconds": 600,
+      "timeout_seconds": 900,
+      "recover": "recover"
+    },
+    {
+      "id": "hook",
+      "entry": "jobs/hook.js",
+      "title": "缺集管理触发",
+      "allow_overlap": true,
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "watch",
+      "entry": "jobs/watch.js",
+      "title": "缺集管理监听",
+      "interval_seconds": 120,
+      "timeout_seconds": 1800
+    }
+  ],
+  "declared_usage": {
+    "purpose": "扫描 Emby 缺集并按规则补建聚合订阅，定期核对已有订阅是否仍然需要",
+    "apis": [
+      "/api/plugin-host/emby/instances",
+      "/api/plugin-host/emby/libraries",
+      "/api/plugin-host/emby/items",
+      "/api/plugin-host/emby/episodes",
+      "/api/tmdb/tv/{id}",
+      "/api/subscribe/pool/intents",
+      "/api/subscribe/pool/intents/{id}/episodes"
+    ],
+    "notifications": "不推送通知，运行结果仅记录在任务日志与插件页面"
+  },
+  "events": [
+    {
+      "event": "host",
+      "job": "hook",
+      "types": [
+        "library_*"
+      ]
+    }
+  ]
+}
