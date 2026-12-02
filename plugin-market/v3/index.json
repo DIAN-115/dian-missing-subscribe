@@ -15,9 +15,9 @@
       "homepage": "https://github.com/DIAN-115/dian-missing-subscribe",
       "repository_url": "https://github.com/DIAN-115/dian-missing-subscribe",
       "source_url": "https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-missing-subscribe-0.0.1.dian115p",
-      "sha256": "4e2980f27048496f50c3b23cbf5e6f4796e6d66d96e7a5c2b19da0570166c620",
+      "sha256": "d43f2bb7e88e8935986f109c5e24c518c5fe58f0e6834e00da01387bd7a4b36e",
       "delivery": "protected-v4",
-      "changelog": "0.0.1：规则化缺集扫描、定期核对、媒体库变化监听；剧名绿色 #3ddc84 且整段可点进 TMDB，标题行评分药丸、海报与标签底边齐平，弹窗带过渡动画；不推送通知。",
+      "changelog": "0.0.1：规则化缺集扫描、定期核对、媒体库变化监听；剧名绿色 #3ddc84 且整段可点进 TMDB，标题行评分药丸、海报与标签底边齐平，弹窗带过渡动画；修复完结季在订阅池消失后被误标「已移除」，回查 TMDB/Emby 复核历史记录并改回「完结」；不推送通知。",
       "keywords": [
         "emby",
         "tmdb",

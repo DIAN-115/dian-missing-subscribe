@@ -1089,9 +1089,11 @@ const ACTION_LABEL = {
   created: '已订阅', subscribed: '已订阅', merged: '已合并', updated: '已更新',
   failed: '失败', error: '失败', skipped: '已跳过', ignored: '已忽略',
   dropped: '已移除', removed: '已移除', pruned: '已移除', empty: '库内无集',
+  complete: '完结',
 }
 const ACTION_TONE = {
   created: 'info', subscribed: 'info', merged: 'ok', updated: 'ok',
   failed: 'warn', error: 'warn', skipped: 'muted', ignored: 'muted',
   dropped: 'muted', removed: 'muted', pruned: 'muted', empty: 'muted',
+  complete: 'ok',
 }

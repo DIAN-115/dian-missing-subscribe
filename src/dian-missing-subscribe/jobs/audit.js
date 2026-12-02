@@ -1,9 +1,10 @@
 import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger } from './lib/state.js'
-import { missingEpisodes, listSeries, isSeriesInLibrary } from './lib/emby.js'
+import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons } from './lib/emby.js'
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
 
 const MAX_CHECK = 40
+const seasonTotalCache = new Map()
 
 export async function run(ctx, input) {
   const manual = Boolean(input && input.manual)
@@ -11,16 +12,6 @@ export async function run(ctx, input) {
   if (!manual && !config.checkLedger) {
     await ctx.task.log('订阅核对已关闭，跳过本轮')
     return { skipped: 'audit_off' }
-  }
-
-  const storedSubs = await ctx.storage.get(KEYS.subs)
-  const subs = Array.isArray(storedSubs) ? storedSubs : []
-  if (!subs.length) {
-    const imported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
-    if (!imported.length) return { checked: 0, dropped: 0, updated: 0 }
-    subs.push(...imported)
-    await ctx.storage.set(KEYS.subs, subs)
-    await ctx.task.log(`已接管旧账本 ${imported.length} 条订阅`)
   }
 
   const storedHistory = await ctx.storage.get(KEYS.history)
@@ -34,6 +25,23 @@ export async function run(ctx, input) {
       await ctx.storage.set(KEYS.lastPrune, { at: isoNow(), removed: pruned.removed, kept: history.length, days: config.historyDays, max: config.historyMax })
     } catch (error) { await ctx.task.log(`记录清理时间写入失败：${error.message}`) }
     await ctx.task.log(`记录清理：删除 ${pruned.removed} 条，保留 ${history.length} 条（${config.historyDays} 天内，最多 ${config.historyMax} 条）`)
+  }
+
+  // 一次性复核历史：把池丢失后误标「已移除」的完结季改回「完结」。
+  // 放在账本为空的提前返回之前，空账本也要能修旧记录。
+  history = await reconcileHistory(ctx, history)
+
+  const storedSubs = await ctx.storage.get(KEYS.subs)
+  const subs = Array.isArray(storedSubs) ? storedSubs : []
+  if (!subs.length) {
+    const imported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
+    if (!imported.length) {
+      await ctx.storage.set(KEYS.history, history)
+      return { checked: 0, dropped: 0, updated: 0 }
+    }
+    subs.push(...imported)
+    await ctx.storage.set(KEYS.subs, subs)
+    await ctx.task.log(`已接管旧账本 ${imported.length} 条订阅`)
   }
 
   let pool = []
@@ -94,12 +102,26 @@ export async function run(ctx, input) {
 
     const item = poolByKey.get(sub.key)
     if (!item) {
+      // 订阅池里找不到这条：先回查是不是已经完结，避免把完结季误标成「已移除」。
+      const complete = await isCompleteSeason(ctx, sub.tmdb_id, sub.season, sub.proxy_id, sub.total_episodes || sub.total || 0)
       stat.dropped += 1
-      history = pushHistory(history, {
-        at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
-        action: 'dropped', label: '已移除', rule: sub.rule, note: '宿主订阅池里已不存在',
-      })
-      touched.push(`${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
+      const latestSame = history.find((entry) => entry && entry.key === sub.key)
+      if (complete) {
+        // 同一季最近已有完结记录就不重复追加。
+        if (!latestSame || latestSame.action !== 'complete') {
+          history = pushHistory(history, {
+            at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+            action: 'complete', label: '完结', rule: sub.rule, note: '本季已完结',
+          })
+        }
+        touched.push(`${sub.title} ${seasonLabel(sub.season)} 已完结，订阅已撤（原因：本季已完结）`)
+      } else {
+        history = pushHistory(history, {
+          at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
+          action: 'dropped', label: '已移除', rule: sub.rule, note: '宿主订阅池里已不存在',
+        })
+        touched.push(`${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
+      }
       continue
     }
 
@@ -293,6 +315,72 @@ function canonEpisodes(value, total) {
   const source = text === 'all' ? (total > 0 ? `1-${total}` : '') : text
   if (!source) return ''
   return episodesText(expandEpisodes(source))
+}
+
+// 从账本 key（proxy:tmdb:season）反解出实例、TMDB ID 和季号。
+function parseKey(key) {
+  const parts = String(key || '').split(':')
+  return {
+    proxyId: Number(parts[0] || 0) || 0,
+    tmdbId: Number(parts[1] || 0) || 0,
+    season: Number(parts[2] || 0) || 0,
+  }
+}
+
+// 账本/历史条目没存总集数时，从 TMDB 季信息反查，单轮内缓存。
+async function lookupSeasonTotal(ctx, tmdbId, season) {
+  const cacheKey = `${tmdbId}:${season}`
+  if (seasonTotalCache.has(cacheKey)) return seasonTotalCache.get(cacheKey)
+  let total = 0
+  try {
+    const tv = await tvSeasons(ctx, tmdbId)
+    const match = (tv.seasons || []).find((s) => Number(s.season) === Number(season))
+    total = Number(match && match.episodes) || 0
+  } catch (error) {
+    await ctx.task.log(`查询 TMDB 季集数失败：${error.message}`)
+  }
+  seasonTotalCache.set(cacheKey, total)
+  return total
+}
+
+// 回查 Emby/TMDB：这一季是否已补齐（有入库集数、无待补集、总集数已知）。
+async function isCompleteSeason(ctx, tmdbId, season, proxyId, totalHint = 0) {
+  if (!tmdbId) return false
+  let total = Number(totalHint) || 0
+  if (total <= 0) total = await lookupSeasonTotal(ctx, tmdbId, season)
+  if (total <= 0) return false
+  try {
+    const episodes = await missingEpisodes(ctx, tmdbId, season, total, proxyId)
+    if (episodes && episodes.complete === true) return true
+    const covered = String((episodes && episodes.covered_episodes) || '')
+    const needed = expandEpisodes(episodes && episodes.needed_episodes)
+    return total > 0 && needed.length === 0 && Boolean(covered)
+  } catch (error) {
+    await ctx.task.log(`复核完结状态失败：TMDB ${tmdbId} S${season}：${error.message}`)
+    return false
+  }
+}
+
+// 复核历史记录：订阅池丢失后被误标「已移除」、但实际已完结的季，改回「完结」。
+async function reconcileHistory(ctx, history) {
+  const list = Array.isArray(history) ? history : []
+  const MISLABELED = ['dropped', 'removed', 'pruned']
+  let checked = 0
+  const cap = 40
+  for (const entry of list) {
+    if (checked >= cap) break
+    if (!entry || !MISLABELED.includes(entry.action)) continue
+    if (!/宿主订阅池里已不存在/.test(String(entry.note || ''))) continue
+    const { proxyId, tmdbId, season } = parseKey(entry.key)
+    if (!tmdbId) continue
+    checked += 1
+    if (await isCompleteSeason(ctx, tmdbId, season, proxyId, entry.total_episodes || entry.total || 0)) {
+      entry.action = 'complete'
+      entry.label = '完结'
+      entry.note = '本季已完结'
+    }
+  }
+  return list
 }
 
 async function seriesGone(ctx, sub) {
