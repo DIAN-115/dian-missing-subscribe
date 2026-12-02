@@ -29,7 +29,7 @@ export async function run(ctx, input) {
 
   // 一次性复核历史：把池丢失后误标「已移除」的完结季改回「完结」。
   // 放在账本为空的提前返回之前，空账本也要能修旧记录。
-  history = await reconcileHistory(ctx, history)
+  history = await reconcileHistory(ctx, history, config)
 
   const storedSubs = await ctx.storage.get(KEYS.subs)
   const subs = Array.isArray(storedSubs) ? storedSubs : []
@@ -116,11 +116,16 @@ export async function run(ctx, input) {
         }
         touched.push(`${sub.title} ${seasonLabel(sub.season)} 已完结，订阅已撤（原因：本季已完结）`)
       } else {
+        // 池里找不到：再回查这部剧是否已被媒体库删除，区分真实下架与订阅池丢失。
+        const gone = config.dropWhenDeleted && await seriesGone(ctx, sub)
+        const note = gone ? '媒体库已删除这部剧' : '宿主订阅池里已不存在'
         history = pushHistory(history, {
           at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
-          action: 'dropped', label: '已移除', rule: sub.rule, note: '宿主订阅池里已不存在',
+          action: 'dropped', label: '已移除', rule: sub.rule, note,
         })
-        touched.push(`${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
+        touched.push(gone
+          ? `${sub.title} ${seasonLabel(sub.season)} 已不在媒体库，订阅撤掉（原因：媒体库已删除这部剧）`
+          : `${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
       }
       continue
     }
@@ -361,8 +366,9 @@ async function isCompleteSeason(ctx, tmdbId, season, proxyId, totalHint = 0) {
   }
 }
 
-// 复核历史记录：订阅池丢失后被误标「已移除」、但实际已完结的季，改回「完结」。
-async function reconcileHistory(ctx, history) {
+// 复核历史记录：订阅池丢失后被误标的条目——已完结的季改回「完结」；
+// 整部剧已被媒体库删除的，备注改为「媒体库已删除这部剧」。
+async function reconcileHistory(ctx, history, config) {
   const list = Array.isArray(history) ? history : []
   const MISLABELED = ['dropped', 'removed', 'pruned']
   let checked = 0
@@ -378,6 +384,9 @@ async function reconcileHistory(ctx, history) {
       entry.action = 'complete'
       entry.label = '完结'
       entry.note = '本季已完结'
+    } else if (config.dropWhenDeleted) {
+      const ghost = { title: entry.title, tmdb_id: tmdbId, proxy_id: proxyId, season }
+      if (await seriesGone(ctx, ghost)) entry.note = '媒体库已删除这部剧'
     }
   }
   return list
