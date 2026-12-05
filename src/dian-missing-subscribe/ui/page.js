@@ -27,6 +27,7 @@ export function mount(element, ctx) {
     libNames: new Set(),
     libraries: [],
     editing: null,
+    attention: [],
     busy: false,
     toast: '',
     error: '',
@@ -164,6 +165,7 @@ export function mount(element, ctx) {
       state.awaiting = Array.isArray(awaiting) ? awaiting : []
       state.libNames = new Set((Array.isArray(libNames) ? libNames : []).map((n) => String(n || '')))
       state.libraries = libraries
+      await loadAttention()
       state.error = ''
       state.loaded = true
       if (manual) showToast('已刷新')
@@ -171,6 +173,34 @@ export function mount(element, ctx) {
       state.error = String((error && error.message) || error)
       state.loaded = true
     } finally {
+      state.busy = false
+      render()
+    }
+  }
+
+  const JOB_TITLES = { scan: '扫描缺集', audit: '核对订阅', hook: '缺集管理触发', watch: '缺集管理监听' }
+
+  async function loadAttention() {
+    try {
+      const runs = await ctx.tasks.list(200)
+      const arr = Array.isArray(runs) ? runs : (runs && runs.runs) || []
+      state.attention = arr.filter((r) => r && r.status === 'attention_required')
+    } catch (error) {
+      state.attention = []
+    }
+  }
+
+  async function actAttention(id, action) {
+    if (state.busy) return
+    state.busy = true
+    render()
+    try {
+      if (action === 'retry') await ctx.tasks.retry(id)
+      else await ctx.tasks.cancel(id)
+      showToast(action === 'retry' ? '已重新提交核对' : '已取消中断任务')
+      await load(true)
+    } catch (error) {
+      showToast(`操作失败：${error.message}`)
       state.busy = false
       render()
     }
@@ -252,12 +282,34 @@ export function mount(element, ctx) {
 
   function viewOverview() {
     const frag = document.createDocumentFragment()
+    const attention = attentionCard()
+    if (attention) frag.appendChild(attention)
     frag.appendChild(bandLastRun())
     frag.appendChild(autoRow())
     frag.appendChild(subCard())
     const waiting = waitingCard()
     if (waiting) frag.appendChild(waiting)
     return frag
+  }
+
+  function attentionCard() {
+    if (!state.attention.length) return null
+    const rows = state.attention.map((r) => {
+      const title = JOB_TITLES[r.job_id] || r.job_id
+      const desc = r.message || r.error || '任务被宿主中断，待核对已提交的结果'
+      const ops = el('div', { class: 'ms-att-ops' },
+        el('button', { class: 'ms-btn ms-btn-sm ms-btn-primary', type: 'button', text: '重试', onclick: () => actAttention(r.id, 'retry') }),
+        el('button', { class: 'ms-btn ms-btn-sm ms-btn-ghost', type: 'button', text: '取消', onclick: () => actAttention(r.id, 'cancel') }))
+      return el('div', { class: 'ms-att-row' },
+        el('div', { class: 'ms-att-info' },
+          el('div', { class: 'ms-att-title', text: title }),
+          el('div', { class: 'ms-att-desc', text: desc })),
+        ops)
+    })
+    return el('div', { class: 'ms-card ms-att-card' },
+      el('div', { class: 'ms-card-title' }, el('h2', { text: `待核对任务 · ${state.attention.length}` })),
+      el('p', { class: 'ms-hint', text: '任务被宿主中断后会锁住同类型自动运行，需先重试核对或取消后才能再次运行。' }),
+      el('div', { class: 'ms-att-list' }, ...rows))
   }
 
   function bandLastRun() {

@@ -519,4 +519,16 @@ a.ms-recent-title:focus-visible, a.ms-record-title:focus-visible { color: #7ce8a
   font-size: 11px; font-weight: 600; vertical-align: middle;
 }
 .ms-toggle-state.is-on { color: #3ddc84; background: rgba(88, 214, 143, .14); border: 1px solid rgba(88, 214, 143, .35) }
-.ms-toggle-state.is-off { color: var(--ms-text-2); background: var(--ms-surface-2); border: 1px solid var(--ms-line-strong) }`
+.ms-toggle-state.is-off { color: var(--ms-text-2); background: var(--ms-surface-2); border: 1px solid var(--ms-line-strong) }
+
+/* 待核对（中断）任务横幅 */
+.ms-att-card { border-color: rgba(240, 169, 79, .420); background: rgba(240, 169, 79, .080) }
+.ms-att-card .ms-card-title h2 { color: #e8a23a }
+.ms-page.ms-light .ms-att-card .ms-card-title h2 { color: #8f5a08 }
+.ms-att-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px }
+.ms-att-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--ms-surface); border: 1px solid var(--ms-line-soft) }
+.ms-att-info { flex: 1 1 auto; min-width: 0 }
+.ms-att-title { font-size: 13px; font-weight: 600; color: var(--ms-text) }
+.ms-att-desc { margin-top: 2px; font-size: 11.5px; color: var(--ms-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ms-att-ops { flex: 0 0 auto; display: flex; gap: 6px }
+.ms-att-ops .ms-btn { min-height: 30px; padding: 0 12px; font-size: 12px }`
