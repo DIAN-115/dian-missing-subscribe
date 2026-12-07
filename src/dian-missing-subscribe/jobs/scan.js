@@ -2,7 +2,7 @@ import {
   KEYS, DEFAULT_CONFIG, normalizeConfig, normalizeRules, expandEpisodes, episodesText,
   seasonLabel, poolKey, isoNow, pushHistory, ruleTitleMatch, importLegacyLedger, nameKey,
 } from './lib/state.js'
-import { listSeries, candidateSeasons, missingEpisodes } from './lib/emby.js'
+import { listSeries, candidateSeasons, missingEpisodes, findSeriesByTmdb } from './lib/emby.js'
 import { createIntent, listPool } from './lib/pool.js'
 import { createProbeBudget, findCoveredElsewhere, seriesHasAnyEpisode } from './lib/alias.js'
 import { mapLimit } from './lib/util.js'
@@ -136,7 +136,7 @@ export async function run(ctx, input) {
       const verdict = cachedVerdict(coverCache, key, season.episodes, startedAt, runSeq)
       // 还没开播的季不采信「已合并 / 库内无集」的旧结论，那些结论是按已播季推出来的。
       const futureSeason = isFutureAir(season)
-      if (verdict && !(futureSeason && (verdict === 'merged' || verdict === 'empty'))) {
+      if (verdict && !(futureSeason && (verdict === 'merged' || verdict === 'empty' || verdict === 'removed'))) {
         skips.set(season.season, verdict)
         continue
       }
@@ -239,19 +239,33 @@ export async function run(ctx, input) {
           await ctx.task.log(`库里已有 ${displayTitle} ${seasonLabel(season.season)}（Emby 记在第 ${hit.season} 季），跳过订阅`)
           continue
         }
-        // 库里这部剧一集都没有（Emby 只建了元数据空壳），订阅也没意义。
+        // 库里这部剧一集都没有：先区分是整剧被删，还是 Emby 只建了元数据空壳。
         const anyEpisode = await seriesHasAnyEpisode(ctx, tmdbId, tv.seasons, rule.proxyId || item.proxy_id, probeBudget)
         if (!anyEpisode) {
-          rememberVerdict(coverCache, key, seasonTotal, 'empty', startedAt)
-          stat.skipped += 1
-          if (!history.some((entry) => entry && entry.key === key && entry.action === 'empty')) {
-            history = pushHistory(history, {
-              at: isoNow(startedAt), key, title: displayTitle, season: Number(season.season),
-              action: 'empty', label: '库内无集', poster_path: payloadPoster(tv, season), rule: rule.name,
-              note: '库里这部剧没有任何一集，跳过',
-            })
+          const gone = config.dropWhenDeleted && !(await findSeriesByTmdb(ctx, tmdbId, rule.proxyId || item.proxy_id))
+          if (gone) {
+            rememberVerdict(coverCache, key, seasonTotal, 'removed', startedAt)
+            stat.skipped += 1
+            if (!history.some((entry) => entry && entry.key === key && ['dropped', 'removed'].includes(entry.action))) {
+              history = pushHistory(history, {
+                at: isoNow(startedAt), key, title: displayTitle, season: Number(season.season),
+                action: 'dropped', label: '已移除', poster_path: payloadPoster(tv, season), rule: rule.name,
+                note: '媒体库已删除这部剧',
+              })
+            }
+            await ctx.task.log(`${displayTitle} 已不在媒体库，跳过订阅`)
+          } else {
+            rememberVerdict(coverCache, key, seasonTotal, 'empty', startedAt)
+            stat.skipped += 1
+            if (!history.some((entry) => entry && entry.key === key && entry.action === 'empty')) {
+              history = pushHistory(history, {
+                at: isoNow(startedAt), key, title: displayTitle, season: Number(season.season),
+                action: 'empty', label: '库内无集', poster_path: payloadPoster(tv, season), rule: rule.name,
+                note: '库里这部剧没有任何一集，跳过',
+              })
+            }
+            await ctx.task.log(`库里没有 ${displayTitle} 的实际集数，跳过订阅`)
           }
-          await ctx.task.log(`库里没有 ${displayTitle} 的实际集数，跳过订阅`)
           continue
         }
       }

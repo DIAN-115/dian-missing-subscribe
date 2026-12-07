@@ -1,5 +1,5 @@
 import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger } from './lib/state.js'
-import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons } from './lib/emby.js'
+import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons, findSeriesByTmdb } from './lib/emby.js'
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
 
@@ -370,23 +370,27 @@ async function isCompleteSeason(ctx, tmdbId, season, proxyId, totalHint = 0) {
 // 整部剧已被媒体库删除的，备注改为「媒体库已删除这部剧」。
 async function reconcileHistory(ctx, history, config) {
   const list = Array.isArray(history) ? history : []
-  const MISLABELED = ['dropped', 'removed', 'pruned']
+  const RECONSIDER = ['dropped', 'removed', 'pruned', 'empty']
   let checked = 0
   const cap = 40
   for (const entry of list) {
     if (checked >= cap) break
-    if (!entry || !MISLABELED.includes(entry.action)) continue
-    if (!/宿主订阅池里已不存在/.test(String(entry.note || ''))) continue
+    if (!entry || !RECONSIDER.includes(entry.action)) continue
     const { proxyId, tmdbId, season } = parseKey(entry.key)
     if (!tmdbId) continue
     checked += 1
-    if (await isCompleteSeason(ctx, tmdbId, season, proxyId, entry.total_episodes || entry.total || 0)) {
+    const ghost = { title: entry.title, tmdb_id: tmdbId, proxy_id: proxyId, season }
+    // 池丢失类记录先回查完结；「库内无集」是扫描结论，不做完结复核。
+    if (entry.action !== 'empty' && await isCompleteSeason(ctx, tmdbId, season, proxyId, entry.total_episodes || entry.total || 0)) {
       entry.action = 'complete'
       entry.label = '完结'
       entry.note = '本季已完结'
-    } else if (config.dropWhenDeleted) {
-      const ghost = { title: entry.title, tmdb_id: tmdbId, proxy_id: proxyId, season }
-      if (await seriesGone(ctx, ghost)) entry.note = '媒体库已删除这部剧'
+      continue
+    }
+    if (config.dropWhenDeleted && await seriesGone(ctx, ghost)) {
+      entry.action = 'dropped'
+      entry.label = '已移除'
+      entry.note = '媒体库已删除这部剧'
     }
   }
   return list
@@ -394,6 +398,11 @@ async function reconcileHistory(ctx, history, config) {
 
 async function seriesGone(ctx, sub) {
   try {
+    // 优先按 TMDB id 精确匹配；没挂 tmdb 标识的条目再按名字兜底。
+    if (sub.tmdb_id) {
+      const hit = await findSeriesByTmdb(ctx, sub.tmdb_id, sub.proxy_id)
+      if (hit) return false
+    }
     const items = await listSeries(ctx, { libraryIds: [], proxyId: sub.proxy_id }, 200)
     if (hasSeriesNamed(items, sub.title)) return false
     const query = `type=Series&limit=20&q=${encodeURIComponent(String(sub.title || ''))}`

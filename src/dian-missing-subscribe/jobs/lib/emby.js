@@ -53,6 +53,32 @@ export async function missingEpisodes(ctx, tmdbId, season, totalEpisodes, proxyI
   return ctx.api.get(`/api/plugin-host/emby/episodes?${query.join('&')}`)
 }
 
+// 按 TMDB id 在媒体库 Series 列表里找这部剧；整剧被删（或只有其它同名剧）时返回 null。
+export async function findSeriesByTmdb(ctx, tmdbId, proxyId, cap = 200) {
+  const target = String(tmdbId)
+  if (!target || target === '0') return null
+  let offset = 0
+  while (true) {
+    const query = ['type=Series', `limit=50`, `offset=${offset}`]
+    if (proxyId) query.push(`proxy_id=${encodeURIComponent(proxyId)}`)
+    let page
+    try {
+      page = await ctx.api.get(`/api/plugin-host/emby/items?${query.join('&')}`)
+    } catch (error) {
+      return null
+    }
+    const items = Array.isArray(page && page.items) ? page.items : []
+    for (const item of items) {
+      const ids = item && item.provider_ids
+      const key = ids && (ids.Tmdb || ids.tmdb || ids.TmdbId)
+      if (key != null && String(key) === target) return item
+    }
+    if (items.length < 50 || offset + items.length >= cap) break
+    offset += 50
+  }
+  return null
+}
+
 export function isSeriesInLibrary(items, tmdbId) {
   const target = String(tmdbId)
   return (items || []).some((item) => {
