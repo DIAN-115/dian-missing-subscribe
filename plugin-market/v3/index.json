@@ -11,7 +11,7 @@
       "name": "缺集自动订阅",
       "version": "0.0.2",
       "author": "D丶",
-      "description": "按规则扫描 Emby 缺集，核对 TMDB 季集后自动创建或合并聚合订阅；支持观察期、单轮上限、冷却重试、媒体库变化监听与定期核对，不推送通知。",
+      "description": "按规则自动扫描 Emby 缺集，核对 TMDB 季集后创建或合并聚合订阅；支持规则匹配、媒体库监听、定期核对、失败冷却，只管理自己建的订阅，不推送通知。",
       "homepage": "https://github.com/DIAN-115/dian-missing-subscribe",
       "repository_url": "https://github.com/DIAN-115/dian-missing-subscribe",
       "source_url": "https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-missing-subscribe-0.0.2.dian115p",
