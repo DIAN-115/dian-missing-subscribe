@@ -302,14 +302,18 @@ function cleanName(value) {
   return String(value || '').replace(/[\s·:：\-—_、,，。．.！!？?（）()【】\[\]]/g, '').toLowerCase()
 }
 
-// 媒体库里有没有同名（或高度同名）的剧。宿主列表不返回 provider_ids，只能按名字认。
+// 媒体库里有没有同名的剧。优先精确匹配；短名不做包含匹配，
+// 避免「昆仑神宫」这类带相同字的剧被误判成「宫」还在库里。
 function hasSeriesNamed(items, title) {
   const target = cleanName(title)
   if (!target) return false
   return (items || []).some((item) => {
     const name = cleanName(item && item.name)
     if (!name) return false
-    return name === target || name.indexOf(target) >= 0 || target.indexOf(name) >= 0
+    if (name === target) return true
+    // 任一名字短于 2 字（单字名）时不做包含匹配，只认精确同名。
+    if (target.length < 2 || name.length < 2) return false
+    return name.indexOf(target) >= 0 || target.indexOf(name) >= 0
   })
 }
 
