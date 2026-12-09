@@ -18,3 +18,10 @@ export async function run(ctx, input) {
   await ctx.task.log(`宿主缺集管理更新（${type}${title ? '：' + title : ''}），立即扫描`)
   return runScan(ctx, { trigger: '缺集管理触发' })
 }
+
+// 中断后核对：与 scan 一致——已完成则收口，未起步则续跑，起步未完成交人工核对，不盲目重建订阅。
+export async function recover(ctx, checkpoint) {
+  if (checkpoint && checkpoint.done) return { action: 'complete', result: checkpoint.result || null }
+  if (!checkpoint || !checkpoint.started) return { action: 'resume' }
+  return { action: 'attention' }
+}

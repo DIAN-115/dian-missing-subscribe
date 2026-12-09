@@ -2,11 +2,32 @@ import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolK
 import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons, findSeriesByTmdb } from './lib/emby.js'
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
+import { acquireScanLock, releaseScanLock } from './lib/scanlock.js'
 
 const MAX_CHECK = 40
 const seasonTotalCache = new Map()
 
 export async function run(ctx, input) {
+  // 扫描内联触发的核对已经持有扫描锁，不再重复抢；只有定时的独立核对才抢同一把锁。
+  const inner = Boolean(input && input.inner)
+  if (inner) return runInner(ctx, input)
+  const lockOwner = `audit:${ctx.task.id || ''}`
+  const lock = await acquireScanLock(ctx, lockOwner)
+  if (lock.locked) {
+    await ctx.task.log('扫描/核对仍在进行，本轮核对跳过')
+    return { skipped: 'busy' }
+  }
+  try {
+    await ctx.task.checkpoint({ started: true, stage: 'audit' })
+    const stat = await runInner(ctx, input)
+    await ctx.task.checkpoint({ done: true, result: stat })
+    return stat
+  } finally {
+    await releaseScanLock(ctx, lockOwner)
+  }
+}
+
+async function runInner(ctx, input) {
   const manual = Boolean(input && input.manual)
   const config = normalizeConfig(await ctx.storage.get(KEYS.config))
   if (!manual && !config.checkLedger) {
@@ -419,7 +440,10 @@ async function seriesGone(ctx, sub) {
   }
 }
 
-export async function recover() {
-  return { action: 'resume' }
+export async function recover(ctx, checkpoint) {
+  if (checkpoint && checkpoint.done) return { action: 'complete', result: checkpoint.result || null }
+  if (!checkpoint || !checkpoint.started) return { action: 'resume' }
+  // 已开始但没跑完：核对任务先回查订阅池真实结果，不盲目重建，交人工核对。
+  return { action: 'attention' }
 }
 

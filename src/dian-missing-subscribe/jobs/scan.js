@@ -6,6 +6,7 @@ import { listSeries, candidateSeasons, missingEpisodes, findSeriesByTmdb } from 
 import { createIntent, listPool } from './lib/pool.js'
 import { createProbeBudget, findCoveredElsewhere, seriesHasAnyEpisode } from './lib/alias.js'
 import { mapLimit } from './lib/util.js'
+import { acquireScanLock, releaseScanLock } from './lib/scanlock.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
 import { loadCoverCache, saveCoverCache, cachedVerdict, rememberVerdict } from './lib/covercache.js'
 
@@ -13,6 +14,23 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const PARALLEL = 12
 
 export async function run(ctx, input) {
+  const lockOwner = `scan:${ctx.task.id || ''}`
+  const lock = await acquireScanLock(ctx, lockOwner)
+  if (lock.locked) {
+    await ctx.task.log('上一轮扫描/核对仍在进行，本轮跳过，留到下次触发')
+    return { skipped: 'busy' }
+  }
+  try {
+    await ctx.task.checkpoint({ started: true, stage: 'scan' })
+    const stat = await runInner(ctx, input)
+    await ctx.task.checkpoint({ done: true, result: stat })
+    return stat
+  } finally {
+    await releaseScanLock(ctx, lockOwner)
+  }
+}
+
+async function runInner(ctx, input) {
   const manual = Boolean(input && input.manual)
   const trigger = manual ? '手动触发' : String((input && input.trigger) || '定时运行')
   const config = normalizeConfig(await ctx.storage.get(KEYS.config))
@@ -138,6 +156,12 @@ export async function run(ctx, input) {
       const futureSeason = isFutureAir(season)
       if (verdict && !(futureSeason && (verdict === 'merged' || verdict === 'empty' || verdict === 'removed'))) {
         skips.set(season.season, verdict)
+        continue
+      }
+      // TMDB 还没给总集数（多为未播季）：缺集接口必须带 total_episodes，强查只会 400。
+      // 记 pending 跳过，不记失败、不进冷却，等集数出来下一轮再判。
+      if (!Number(season.episodes)) {
+        skips.set(season.season, 'pending')
         continue
       }
       if (ctx.remaining() < 20000) break
@@ -375,7 +399,7 @@ export async function run(ctx, input) {
     try {
       const audit = await import('./audit.js')
       await ctx.task.log('扫描完成，立即核对订阅')
-      await audit.run(ctx)
+      await audit.run(ctx, { inner: true })
     } catch (error) {
       await ctx.task.log(`扫描后核对失败：${error.message}`)
     }
