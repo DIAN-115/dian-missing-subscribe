@@ -1,4 +1,7 @@
 // 共享常量与纯函数：集数串解析、时间格式化、存储键名。
+// 订阅被宿主撤订、池里丢失但剧仍在库：短期内不再反复重建，固定冷却 1 天。
+export const LOST_COOLDOWN_MS = 24 * 60 * 60 * 1000
+
 export const KEYS = {
   config: 'config',
   rules: 'rules',

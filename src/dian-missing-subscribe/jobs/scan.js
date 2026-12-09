@@ -84,6 +84,9 @@ async function runInner(ctx, input) {
     const alive = new Set(pool.map((item) => poolKey(item)))
     ownKeys.forEach((key) => {
       if (alive.has(key)) return
+      const cool = cooldown[key]
+      // 冷却内（含被撤订记的短冷却）：本轮仍视为在订，不重建，留到冷却结束。
+      if (cool && Number(cool.until || 0) > startedAt) return
       ownKeys.delete(key)
       knownKeys.delete(key)
     })

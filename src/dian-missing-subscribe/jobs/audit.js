@@ -1,4 +1,4 @@
-import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger } from './lib/state.js'
+import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger, LOST_COOLDOWN_MS } from './lib/state.js'
 import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons, findSeriesByTmdb } from './lib/emby.js'
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
@@ -54,6 +54,7 @@ async function runInner(ctx, input) {
 
   const storedSubs = await ctx.storage.get(KEYS.subs)
   const subs = Array.isArray(storedSubs) ? storedSubs : []
+  const cooldown = asObject(await ctx.storage.get(KEYS.cooldown))
   if (!subs.length) {
     const imported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
     if (!imported.length) {
@@ -144,9 +145,16 @@ async function runInner(ctx, input) {
           at: isoNow(), key: sub.key, title: sub.title, season: sub.season, poster_path: sub.poster_path,
           action: 'dropped', label: '已移除', rule: sub.rule, note,
         })
-        touched.push(gone
-          ? `${sub.title} ${seasonLabel(sub.season)} 已不在媒体库，订阅撤掉（原因：媒体库已删除这部剧）`
-          : `${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在）`)
+        if (!gone) {
+          // 剧还在库里、只是订阅被宿主撤掉：记一道短冷却，避免下一轮扫描马上又重建刷屏。
+          cooldown[sub.key] = {
+            at: isoNow(), title: sub.title, reason: 'pool_lost',
+            until: Date.now() + LOST_COOLDOWN_MS,
+          }
+          touched.push(`${sub.title} ${seasonLabel(sub.season)} 已被移除（原因：宿主订阅池里已不存在，冷却 1 天内不再重建）`)
+        } else {
+          touched.push(`${sub.title} ${seasonLabel(sub.season)} 已不在媒体库，订阅撤掉（原因：媒体库已删除这部剧）`)
+        }
       }
       continue
     }
@@ -259,6 +267,7 @@ async function runInner(ctx, input) {
 
   subs.forEach((sub) => { if (!processed.has(sub.key)) kept.push(sub) })
   await ctx.storage.set(KEYS.subs, dedupeByKey(kept))
+  await ctx.storage.set(KEYS.cooldown, cooldown)
   await ctx.storage.set(KEYS.history, history)
   await saveTmdbCache(ctx, tmdbCache)
 
@@ -345,6 +354,10 @@ function canonEpisodes(value, total) {
   const source = text === 'all' ? (total > 0 ? `1-${total}` : '') : text
   if (!source) return ''
   return episodesText(expandEpisodes(source))
+}
+
+function asObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
 // 从账本 key（proxy:tmdb:season）反解出实例、TMDB ID 和季号。
