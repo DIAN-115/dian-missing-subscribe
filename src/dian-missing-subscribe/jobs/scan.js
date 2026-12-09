@@ -7,6 +7,7 @@ import { createIntent, listPool } from './lib/pool.js'
 import { createProbeBudget, findCoveredElsewhere, seriesHasAnyEpisode } from './lib/alias.js'
 import { mapLimit } from './lib/util.js'
 import { acquireScanLock, releaseScanLock } from './lib/scanlock.js'
+import { classifyCheckpoint } from './lib/recover.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
 import { loadCoverCache, saveCoverCache, cachedVerdict, rememberVerdict } from './lib/covercache.js'
 
@@ -21,7 +22,7 @@ export async function run(ctx, input) {
     return { skipped: 'busy' }
   }
   try {
-    await ctx.task.checkpoint({ started: true, stage: 'scan' })
+    await ctx.task.checkpoint({ started: true, stage: 'scan', committed: false })
     const stat = await runInner(ctx, input)
     await ctx.task.checkpoint({ done: true, result: stat })
     return stat
@@ -347,6 +348,8 @@ async function runInner(ctx, input) {
           needed: entry.needed, note: createdReason,
         })
         stat.created += 1
+        // 已真正提交过一条订阅：此后再被中断，外部写可能在飞，恢复时交人工核对。
+        await ctx.task.checkpoint({ started: true, stage: 'commit', committed: true })
         points.push(`${displayTitle} ${seasonLabel(season.season)}：缺 ${entry.needed}（原因：${createdReason}）`)
         await ctx.task.log(`已订阅 ${displayTitle} ${seasonLabel(season.season)}（缺 ${entry.needed}）`)
         if (config.intervalMs > 0) await ctx.sleep(config.intervalMs)
@@ -449,10 +452,7 @@ async function saveLastRun(ctx, payload) {
 }
 
 export async function recover(ctx, checkpoint) {
-  if (checkpoint && checkpoint.done) return { action: 'complete', result: checkpoint.result || null }
-  if (!checkpoint || !checkpoint.started) return { action: 'resume' }
-  // 创建订阅可能已发生，交给核对任务处理，不盲目重建。
-  return { action: 'attention' }
+  return classifyCheckpoint(checkpoint)
 }
 
 export const defaults = DEFAULT_CONFIG

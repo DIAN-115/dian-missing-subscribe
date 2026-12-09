@@ -2,6 +2,7 @@
 // 每 120 秒看一次最新入库的剧集，发现新条目就触发（300 秒内不重复触发）。
 import { KEYS, normalizeConfig } from './lib/state.js'
 import { run as runScan } from './scan.js'
+import { classifyCheckpoint } from './lib/recover.js'
 
 const SEEN = 'watch_seen'
 const LAST = 'watch_run'
@@ -39,9 +40,7 @@ export async function run(ctx) {
   return runScan(ctx, { trigger: '缺集管理触发' })
 }
 
-// 中断后核对：与 scan 一致——已完成则收口，未起步则续跑，起步未完成交人工核对，不盲目重建订阅。
+// 中断后核对：与 scan 同一口径——建订前被中断续跑，已提交过才交人工核对。
 export async function recover(ctx, checkpoint) {
-  if (checkpoint && checkpoint.done) return { action: 'complete', result: checkpoint.result || null }
-  if (!checkpoint || !checkpoint.started) return { action: 'resume' }
-  return { action: 'attention' }
+  return classifyCheckpoint(checkpoint)
 }
