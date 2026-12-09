@@ -2,7 +2,7 @@
   "schema_version": 3,
   "id": "dian-missing-subscribe",
   "name": "缺集自动订阅",
-  "version": "0.0.3",
+  "version": "0.0.5",
   "author": "D丶",
   "description": "按规则扫描 Emby 缺集，核对 TMDB 季集后自动创建或合并聚合订阅；支持观察期、单轮上限、冷却重试、媒体库变化监听与定期核对。",
   "homepage": "https://github.com/DIAN-115/dian-missing-subscribe",
@@ -44,14 +44,16 @@
       "entry": "jobs/hook.js",
       "title": "缺集管理触发",
       "allow_overlap": true,
-      "timeout_seconds": 1800
+      "timeout_seconds": 1800,
+      "recover": "recover"
     },
     {
       "id": "watch",
       "entry": "jobs/watch.js",
       "title": "缺集管理监听",
       "interval_seconds": 120,
-      "timeout_seconds": 1800
+      "timeout_seconds": 1800,
+      "recover": "recover"
     }
   ],
   "declared_usage": {
