@@ -351,7 +351,7 @@ async function runInner(ctx, input) {
           needed: entry.needed, note: createdReason,
         })
         stat.created += 1
-        // 已真正提交过一条订阅：此后再被中断，外部写可能在飞，恢复时交人工核对。
+        // 记录已提交过这一条；中断恢复统一按幂等续跑处理（见 lib/recover.js），不再挂人工核对。
         await ctx.task.checkpoint({ started: true, stage: 'commit', committed: true })
         points.push(`${displayTitle} ${seasonLabel(season.season)}：缺 ${entry.needed}（原因：${createdReason}）`)
         await ctx.task.log(`已订阅 ${displayTitle} ${seasonLabel(season.season)}（缺 ${entry.needed}）`)

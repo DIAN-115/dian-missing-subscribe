@@ -40,7 +40,7 @@ export async function run(ctx) {
   return runScan(ctx, { trigger: '缺集管理触发' })
 }
 
-// 中断后核对：与 scan 同一口径——建订前被中断续跑，已提交过才交人工核对。
+// 中断后核对：与 scan 同一口径，重跑幂等，未确认完成一律续跑，不挂待核对锁。
 export async function recover(ctx, checkpoint) {
   return classifyCheckpoint(checkpoint)
 }
