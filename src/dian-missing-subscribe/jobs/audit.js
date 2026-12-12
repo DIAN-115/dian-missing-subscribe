@@ -3,6 +3,7 @@ import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons, findSeriesBy
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
 import { acquireScanLock, releaseScanLock } from './lib/scanlock.js'
+import { classifyCheckpoint } from './lib/recover.js'
 
 const MAX_CHECK = 40
 const seasonTotalCache = new Map()
@@ -454,9 +455,7 @@ async function seriesGone(ctx, sub) {
 }
 
 export async function recover(ctx, checkpoint) {
-  if (checkpoint && checkpoint.done) return { action: 'complete', result: checkpoint.result || null }
-  if (!checkpoint || !checkpoint.started) return { action: 'resume' }
-  // 已开始但没跑完：核对任务先回查订阅池真实结果，不盲目重建，交人工核对。
-  return { action: 'attention' }
+  // 与扫描/监听/事件同一口径：重跑幂等（撤订/改集覆盖或幂等删除），未确认完成一律续跑，不挂待核对锁。
+  return classifyCheckpoint(checkpoint)
 }
 
