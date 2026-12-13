@@ -480,10 +480,11 @@ async function reconcileHistory(ctx, history, config) {
 
 async function seriesGone(ctx, sub) {
   try {
-    // 优先按 TMDB id 精确匹配；没挂 tmdb 标识的条目再按名字兜底。
+    // 带 TMDB id 的条目只按 TMDB 精确匹配：库里同名的另一部剧不算这部还在，
+    // 精确找不到即视为已从媒体库删除。按名字兜底仅用于没挂 tmdb 标识的条目。
     if (sub.tmdb_id) {
       const hit = await findSeriesByTmdb(ctx, sub.tmdb_id, sub.proxy_id)
-      if (hit) return false
+      return !hit
     }
     const items = await listSeries(ctx, { libraryIds: [], proxyId: sub.proxy_id }, 200)
     if (hasSeriesNamed(items, sub.title)) return false
