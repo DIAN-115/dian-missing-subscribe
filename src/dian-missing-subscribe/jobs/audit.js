@@ -56,16 +56,7 @@ async function runInner(ctx, input) {
   const storedSubs = await ctx.storage.get(KEYS.subs)
   const subs = Array.isArray(storedSubs) ? storedSubs : []
   const cooldown = asObject(await ctx.storage.get(KEYS.cooldown))
-  if (!subs.length) {
-    const imported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
-    if (!imported.length) {
-      await ctx.storage.set(KEYS.history, history)
-      return { checked: 0, dropped: 0, updated: 0 }
-    }
-    subs.push(...imported)
-    await ctx.storage.set(KEYS.subs, subs)
-    await ctx.task.log(`已接管旧账本 ${imported.length} 条订阅`)
-  }
+  const legacyImported = importLegacyLedger(await ctx.storage.get(KEYS.legacyLedger))
 
   let pool = []
   try {
@@ -80,6 +71,58 @@ async function runInner(ctx, input) {
     return { skipped: 'pool_empty' }
   }
   const poolByKey = new Map(pool.map((item) => [poolKey(item), item]))
+
+  // 接管宿主订阅池里账本外的条目：读回账本，纳入本轮集数校正、补齐撤订与下架收尾。
+  // 不区分订阅 kind；没有 TMDB 标识的条目无法按季核对，跳过。
+  const ledgerKeys = new Set(subs.map((sub) => sub.key))
+  let importedExternal = 0
+  for (const item of pool) {
+    const key = poolKey(item)
+    if (ledgerKeys.has(key)) continue
+    const tmdbId = Number(item.tmdb_id || 0)
+    if (!tmdbId) continue
+    const needed = String(item.needed_episodes || '')
+    const entry = {
+      key,
+      pool_id: item.id || null,
+      title: String(item.title || ''),
+      season: Number(item.season || 0),
+      tmdb_id: tmdbId,
+      proxy_id: Number(item.proxy_id || 0),
+      poster_path: String(item.poster_path || ''),
+      poster_url: '',
+      covered: String(item.covered_episodes || ''),
+      needed,
+      rule: '外部订阅',
+      reason: '从宿主订阅池接管',
+      created_at: isoNow(),
+      checked_at: isoNow(),
+      air_date: '',
+      state: needed ? '进行中' : '已齐全',
+      external: true,
+    }
+    subs.push(entry)
+    ledgerKeys.add(key)
+    importedExternal += 1
+    history = pushHistory(history, {
+      at: isoNow(), key, title: entry.title, season: entry.season, poster_path: entry.poster_path,
+      action: 'merged', label: '已接管', rule: '外部订阅', note: '从宿主订阅池读回并纳入核对',
+    })
+  }
+  if (importedExternal) {
+    await ctx.task.log(`接管宿主订阅池外部条目 ${importedExternal} 条`)
+  }
+
+  // 账本仍为空时再接管 1.0.x 旧账本；两者都没有就结束本轮。
+  if (!subs.length) {
+    if (!legacyImported.length) {
+      await ctx.storage.set(KEYS.history, history)
+      return { checked: 0, dropped: 0, updated: 0 }
+    }
+    subs.push(...legacyImported)
+    await ctx.storage.set(KEYS.subs, subs)
+    await ctx.task.log(`已接管旧账本 ${legacyImported.length} 条订阅`)
+  }
 
   // 媒体库里删掉的剧，未播出清单也要跟着消失。
   const storedAwaiting = await ctx.storage.get(KEYS.awaiting)
