@@ -8,18 +8,18 @@ DIAN115 v3 第三方插件「缺集自动订阅」独立仓库。根目录是可
 https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/plugin-market/v3/index.json
 ```
 
-## 缺集自动订阅 0.0.10
+## 缺集自动订阅 0.1.0
 
-读取 Emby 缺集，按规则逐季判断，自动在 DIAN115 创建或合并聚合订阅。不推送通知。
+读取 Emby 缺集，按规则逐季判断，自动在 DIAN115 创建或合并聚合订阅；核对时接管订阅池里账本外的条目。不推送通知。
 
 ### 安装
 
-插件中心 → 第三方插件，上传根目录的 `dian-missing-subscribe-0.0.10.dian115p`；已装旧版选「更新」原地升级，配置、规则和订阅都会保留。
+插件中心 → 第三方插件，上传根目录的 `dian-missing-subscribe-0.1.0.dian115p`；已装旧版选「更新」原地升级，配置、规则和订阅都会保留。
 
 包地址：
 
 ```
-https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-missing-subscribe-0.0.10.dian115p
+https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-missing-subscribe-0.1.0.dian115p
 ```
 
 ### 使用
@@ -30,7 +30,7 @@ https://raw.githubusercontent.com/DIAN-115/dian-missing-subscribe/main/dian-miss
 
 ### 几点说明
 
-- 只动本插件自己建的订阅，不碰别人的订阅。
+- 除本插件自己建的订阅外，核对时还会接管订阅池里账本外的条目：读回账本纳入集数校正、补齐撤订与下架收尾；没有 TMDB 标识的条目跳过。
 - 失败/异常进冷却（默认 7 天），冷却期内跳过同一季。
 - 运行结果只写任务日志和插件页面，不发通知。
 - 明文源码见 `src/dian-missing-subscribe/`；根目录的 `.dian115p` 是编译后的 v4 正式包，安装后不能再改代码。
