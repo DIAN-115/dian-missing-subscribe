@@ -259,11 +259,14 @@ async function runInner(ctx, input) {
         if (hit) {
           rememberVerdict(coverCache, key, seasonTotal, 'merged', startedAt)
           stat.merged += 1
-          history = pushHistory(history, {
-            at: isoNow(startedAt), key, title: displayTitle, season: Number(season.season),
-            action: 'merged', label: '已合并', poster_path: payloadPoster(tv, season), rule: rule.name,
-            note: `库里已有（Emby 第 ${hit.season} 季，${hit.frames} 集）`,
-          })
+          // 同一季已有「已合并」结论就不重复追加记录，避免每轮复查堆叠相同条目。
+          if (!history.some((entry) => entry && entry.key === key && entry.action === 'merged')) {
+            history = pushHistory(history, {
+              at: isoNow(startedAt), key, title: displayTitle, season: Number(season.season),
+              action: 'merged', label: '已合并', poster_path: payloadPoster(tv, season), rule: rule.name,
+              note: `库里已有（Emby 第 ${hit.season} 季，${hit.frames} 集）`,
+            })
+          }
           await ctx.task.log(`库里已有 ${displayTitle} ${seasonLabel(season.season)}（Emby 记在第 ${hit.season} 季），跳过订阅`)
           continue
         }

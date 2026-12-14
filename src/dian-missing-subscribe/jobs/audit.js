@@ -341,6 +341,15 @@ function pruneHistory(list, config) {
       return !Number.isFinite(at) || at >= cutoff
     })
   }
+  // 同一季同一结论只留最新一条：历史按时间倒序（头部最新），折叠复查堆叠出来的重复记录。
+  const seenConclusion = new Set()
+  kept = kept.filter((entry) => {
+    if (!entry || !entry.key) return true
+    const k = `${entry.key}::${entry.action}`
+    if (seenConclusion.has(k)) return false
+    seenConclusion.add(k)
+    return true
+  })
   if (Number.isFinite(max) && max > 0) kept = kept.slice(0, max)
   return { list: kept, removed: source.length - kept.length }
 }
