@@ -227,9 +227,9 @@ export function mount(element, ctx) {
     const before = state.lastRun && state.lastRun.at
     let submitted = false
     try {
-      // business_key 必须稳定：手动扫描与定时扫描是同一份全量业务，
-      // 不能每次拼时间戳，否则宿主的 stable 校验直接拒绝（400）。
-      await ctx.tasks.run('scan', 'manual:scan', { manual: true })
+      // 宿主按 (business_key, input) 幂等去重：相同业务键会返回已完成的旧任务、不再重跑。
+      // 手动「立即运行」每次都要真扫一轮，业务键带时间戳保证唯一，避免命中旧任务回放。
+      await ctx.tasks.run('scan', `manual:scan:${Date.now()}`, { manual: true })
       submitted = true
       showToast('已提交运行，跑完自动刷新')
     } catch (error) {
