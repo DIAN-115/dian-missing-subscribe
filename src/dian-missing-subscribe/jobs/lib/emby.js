@@ -35,6 +35,7 @@ export async function tvSeasons(ctx, tmdbId) {
     poster: String((info && info.poster_path) || ''),
     vote: Number(info && info.vote_average || 0),
     votes: Number(info && info.vote_count || 0),
+    status: String((info && info.status) || ''),
     seasons: seasons
       .map((item) => ({
         season: Number(item.season_number || 0),

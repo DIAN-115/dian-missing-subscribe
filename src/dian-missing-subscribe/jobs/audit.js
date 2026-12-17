@@ -1,4 +1,4 @@
-import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger, LOST_COOLDOWN_MS } from './lib/state.js'
+import { KEYS, normalizeConfig, expandEpisodes, episodesText, seasonLabel, poolKey, isoNow, pushHistory, importLegacyLedger, LOST_COOLDOWN_MS, isCoveredComplete } from './lib/state.js'
 import { missingEpisodes, listSeries, isSeriesInLibrary, tvSeasons, findSeriesByTmdb } from './lib/emby.js'
 import { listPool, patchEpisodes, deleteIntent } from './lib/pool.js'
 import { loadTmdbCache, saveTmdbCache, tvSeasonsCached } from './lib/tmdbcache.js'
@@ -217,7 +217,7 @@ async function runInner(ctx, input) {
     const total = Number((episodes && episodes.total_episodes) || item.total_episodes_known || 0)
     const future = await isFutureSeason(ctx, tmdbCache, sub)
 
-    if (total > 0 && !needed && covered) {
+    if (isCoveredComplete(expandEpisodes(covered), neededList, total)) {
       // 这一季已经补齐了，订阅没意义，直接撤掉。
       try {
         await deleteIntent(ctx, item.id || sub.pool_id)
@@ -450,7 +450,7 @@ async function isCompleteSeason(ctx, tmdbId, season, proxyId, totalHint = 0) {
     if (episodes && episodes.complete === true) return true
     const covered = String((episodes && episodes.covered_episodes) || '')
     const needed = expandEpisodes(episodes && episodes.needed_episodes)
-    return total > 0 && needed.length === 0 && Boolean(covered)
+    return isCoveredComplete(expandEpisodes(covered), needed, total)
   } catch (error) {
     await ctx.task.log(`复核完结状态失败：TMDB ${tmdbId} S${season}：${error.message}`)
     return false

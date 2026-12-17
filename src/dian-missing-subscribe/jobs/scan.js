@@ -1,6 +1,7 @@
 import {
   KEYS, DEFAULT_CONFIG, normalizeConfig, normalizeRules, expandEpisodes, episodesText,
   seasonLabel, poolKey, isoNow, pushHistory, ruleTitleMatch, importLegacyLedger, nameKey,
+  isCoveredComplete,
 } from './lib/state.js'
 import { listSeries, candidateSeasons, missingEpisodes, findSeriesByTmdb } from './lib/emby.js'
 import { createIntent, listPool } from './lib/pool.js'
@@ -176,7 +177,13 @@ async function runInner(ctx, input) {
         }
         episodes[season.season] = memo.get(memoKey)
         const value = memo.get(memoKey)
-        if (value && value.complete) rememberVerdict(coverCache, key, season.episodes, 'complete', startedAt)
+        const covList = expandEpisodes(value && value.covered_episodes)
+        const needList = expandEpisodes(value && value.needed_episodes)
+        // 记「已收齐」缓存前：有入库集数、无待补集，且覆盖达到 TMDB 总集数；
+        // 上游集数对齐抖动时可能空覆盖或只覆盖到前几集却报 complete，这种不缓存，留到下一轮重查。
+        if (value && value.complete && isCoveredComplete(covList, needList, season.episodes)) {
+          rememberVerdict(coverCache, key, season.episodes, 'complete', startedAt)
+        }
       } catch (error) {
         errors[season.season] = String((error && error.message) || '')
       }

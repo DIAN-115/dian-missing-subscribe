@@ -156,6 +156,19 @@ export function episodesText(list) {
   return chunks.join(',')
 }
 
+// 覆盖校验：除了「无待补集、有入库集数」，还要确认已入库集数覆盖达到总集数。
+// coveredList/neededList 为 expandEpisodes 展开后的数字数组；total 为 TMDB 总集数。
+// total 未知（0）时退回原口径：无待补且有覆盖；集号不连续的特殊集用「数量≥总集数 且 最大集号≥总集数」弱条件，避免误拦真齐全。
+export function isCoveredComplete(coveredList, neededList, total) {
+  const covered = (coveredList || []).map(Number).filter((n) => Number.isFinite(n))
+  const needed = (neededList || []).map(Number).filter((n) => Number.isFinite(n))
+  const t = Number(total) || 0
+  if (t <= 0) return needed.length === 0 && covered.length > 0
+  if (needed.length > 0 || covered.length === 0) return false
+  const maxCovered = Math.max(...covered)
+  return covered.length >= t && maxCovered >= t
+}
+
 export function seasonLabel(season) {
   const number = Number(season)
   if (!Number.isFinite(number) || number <= 0) return '全剧'
